@@ -8,7 +8,7 @@ import { convertWithFreeEngine } from "../../src/services/freeConverter";
 const MAX_HTML_BYTES = 2_000_000;
 const MAX_CONVERT_REQUEST_BYTES = 12_000_000;
 const MAX_URL_REQUEST_BYTES = 8_192;
-const MAX_FILE_DATA_CHARS = 11_000_000;
+const MAX_FILE_DATA_CHARS = 11_184_812; // Base64 length for an 8 MiB file
 
 async function readJsonBounded(request: Request, limit: number): Promise<{ body: Record<string, unknown> | null; status: 400 | 413 }> {
   const declared = Number(request.headers.get("content-length") || 0);
