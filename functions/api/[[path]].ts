@@ -6,6 +6,41 @@ import { gfm } from "turndown-plugin-gfm";
 import { convertWithFreeEngine } from "../../src/services/freeConverter";
 
 const MAX_HTML_BYTES = 2_000_000;
+const MAX_CONVERT_REQUEST_BYTES = 12_000_000;
+const MAX_URL_REQUEST_BYTES = 8_192;
+const MAX_FILE_DATA_CHARS = 11_184_812; // Base64 length for an 8 MiB file
+
+async function readJsonBounded(request: Request, limit: number): Promise<{ body: Record<string, unknown> | null; status: 400 | 413 }> {
+  const declared = Number(request.headers.get("content-length") || 0);
+  if (declared > limit) return { body: null, status: 413 };
+  if (!request.body) return { body: null, status: 400 };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return { body: null, status: 413 };
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    return {
+      body: parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown> : null,
+      status: 400,
+    };
+  } catch {
+    return { body: null, status: 400 };
+  }
+}
 function publicUrl(input: string): URL {
   const url = new URL(/^https?:\/\//i.test(input.trim()) ? input.trim() : `https://${input.trim()}`);
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
@@ -61,13 +96,27 @@ export async function onRequest({ request }: { request: Request }): Promise<Resp
     return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   }
   try {
-    const body = await request.json() as {
+    const parsed = await readJsonBounded(
+      request,
+      pathname === "/api/convert" ? MAX_CONVERT_REQUEST_BYTES : MAX_URL_REQUEST_BYTES
+    );
+    if (!parsed.body) {
+      return Response.json({ success: false, error: parsed.status === 413 ? "Request is too large." : "Invalid JSON request." }, { status: parsed.status });
+    }
+    const body = parsed.body as {
       fileName?: string; fileType?: string; fileData?: string;
       options?: { style?: string }; url?: string;
     };
     if (pathname === "/api/convert") {
-      if (!body.fileData) {
+      if (typeof body.fileData !== "string" || !body.fileData) {
         return Response.json({ success: false, error: "No document data received." }, { status: 400 });
+      }
+      if (body.fileData.length > MAX_FILE_DATA_CHARS || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body.fileData)) {
+        return Response.json({ success: false, error: "File data is invalid or exceeds the 8 MB upload limit." }, { status: 413 });
+      }
+      if (typeof body.fileName !== "string" || body.fileName.length > 255 ||
+          typeof body.fileType !== "string" || body.fileType.length > 128) {
+        return Response.json({ success: false, error: "Invalid file metadata." }, { status: 400 });
       }
       const style = body.options?.style;
       const result = await convertWithFreeEngine(
@@ -80,7 +129,7 @@ export async function onRequest({ request }: { request: Request }): Promise<Resp
       return Response.json({ success: true, markdown: result.markdown, engine: result.engineLabel, stats: result.stats });
     }
     if (pathname === "/api/convert-url") {
-      if (!body.url?.trim()) {
+      if (typeof body.url !== "string" || !body.url.trim()) {
         return Response.json({ success: false, error: "URL is required." }, { status: 400 });
       }
       let url: URL;
