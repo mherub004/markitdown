@@ -129,7 +129,7 @@ export async function onRequest({ request }: { request: Request }): Promise<Resp
       return Response.json({ success: true, markdown: result.markdown, engine: result.engineLabel, stats: result.stats });
     }
     if (pathname === "/api/convert-url") {
-      if (!body.url?.trim()) {
+      if (typeof body.url !== "string" || !body.url.trim()) {
         return Response.json({ success: false, error: "URL is required." }, { status: 400 });
       }
       let url: URL;
