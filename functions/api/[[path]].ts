@@ -10,9 +10,10 @@ const MAX_CONVERT_REQUEST_BYTES = 12_000_000;
 const MAX_URL_REQUEST_BYTES = 8_192;
 const MAX_FILE_DATA_CHARS = 11_000_000;
 
-async function readJsonBounded(request: Request, limit: number): Promise<Record<string, unknown> | null> {
+async function readJsonBounded(request: Request, limit: number): Promise<{ body: Record<string, unknown> | null; status: 400 | 413 }> {
   const declared = Number(request.headers.get("content-length") || 0);
-  if (declared > limit || !request.body) return null;
+  if (declared > limit) return { body: null, status: 413 };
+  if (!request.body) return { body: null, status: 400 };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -22,7 +23,7 @@ async function readJsonBounded(request: Request, limit: number): Promise<Record<
     size += value.byteLength;
     if (size > limit) {
       await reader.cancel();
-      return null;
+      return { body: null, status: 413 };
     }
     chunks.push(value);
   }
@@ -31,10 +32,13 @@ async function readJsonBounded(request: Request, limit: number): Promise<Record<
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown> : null;
+    return {
+      body: parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown> : null,
+      status: 400,
+    };
   } catch {
-    return null;
+    return { body: null, status: 400 };
   }
 }
 function publicUrl(input: string): URL {
@@ -92,16 +96,17 @@ export async function onRequest({ request }: { request: Request }): Promise<Resp
     return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   }
   try {
-    const body = await readJsonBounded(
+    const parsed = await readJsonBounded(
       request,
       pathname === "/api/convert" ? MAX_CONVERT_REQUEST_BYTES : MAX_URL_REQUEST_BYTES
-    ) as {
+    );
+    if (!parsed.body) {
+      return Response.json({ success: false, error: parsed.status === 413 ? "Request is too large." : "Invalid JSON request." }, { status: parsed.status });
+    }
+    const body = parsed.body as {
       fileName?: string; fileType?: string; fileData?: string;
       options?: { style?: string }; url?: string;
-    } | null;
-    if (!body) {
-      return Response.json({ success: false, error: "Invalid or oversized request." }, { status: 413 });
-    }
+    };
     if (pathname === "/api/convert") {
       if (typeof body.fileData !== "string" || !body.fileData) {
         return Response.json({ success: false, error: "No document data received." }, { status: 400 });
